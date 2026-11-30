@@ -8,7 +8,15 @@ from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from database import init_db, insert_complaint, load_complaints, save_dataframe
+from database import (
+    init_db,
+    insert_complaint,
+    load_complaints,
+    save_dataframe,
+    init_interventions_table,
+    insert_intervention,
+    load_interventions,
+)
 from analytics import compute_metrics, get_repeat_complaints
 from ai_engine import preprocess_text, build_corpus, vectorize, find_similar, cluster_root_causes
 from recommendations import generate_recommendations
@@ -57,10 +65,9 @@ st.markdown(
 
 if "data_ready" not in st.session_state:
     st.session_state.data_ready = False
-if "interventions" not in st.session_state:
-    st.session_state.interventions = []
 
 init_db()
+init_interventions_table()
 df = load_complaints()
 if df.empty:
     csv_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "complaints.csv")
@@ -167,58 +174,122 @@ if choice == "Overview":
 # ---------- Register Complaint ----------
 elif choice == "Register Complaint":
     st.subheader("Register a New Complaint")
-    with st.form("reg_form", clear_on_submit=True):
-        c1, c2, c3 = st.columns(3)
+
+    # Configurable duplicate detection threshold
+    dup_threshold = st.slider(
+        "Duplicate detection threshold",
+        0.0,
+        1.0,
+        0.30,
+        0.05,
+        help="Existing complaints with similarity above this value trigger a review warning.",
+    )
+
+    # If a complaint is pending confirmation due to duplicate detection, show review UI
+    pending = st.session_state.get("pending_complaint")
+    if pending is not None:
+        st.warning("⚠️ Potential duplicate complaint detected!")
+        st.write(
+            "The following existing complaints are similar to your new complaint. "
+            "Saving anyway will create a new record — legitimate complaints may be repeated."
+        )
+        sim_df = pending["similar_matches"].copy()
+        sim_df["similarity"] = (sim_df["similarity"] * 100).round(1).astype(str) + "%"
+        st.dataframe(
+            sim_df[["complaint_id", "title", "department", "district", "similarity"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+        c1, c2 = st.columns(2)
         with c1:
-            title = st.text_input("Complaint Title *")
-            language = st.selectbox("Language", ["English", "Hindi"])
-            department = st.selectbox("Department", [
-                "Water Supply", "Electricity", "Public Works", "Health", "Education",
-                "Municipal Corporation", "Revenue", "Police", "Agriculture", "Women & Child Development",
-            ])
-            category = st.selectbox("Category", [
-                "Water", "Electricity", "Roads", "Sanitation", "Street Light",
-                "Health", "School", "Land Record", "Law & Order", "Ration",
-            ])
+            if st.button("Confirm and Save Anyway", type="primary"):
+                rec = pending["record"]
+                try:
+                    insert_complaint(rec)
+                    st.session_state.pending_complaint = None
+                    st.success(f"Complaint {rec['complaint_id']} registered successfully.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Failed to save complaint: {e}")
         with c2:
-            description = st.text_area("Complaint Description *", height=110)
-            district = st.selectbox("District", [
-                "Bhopal", "Indore", "Gwalior", "Jabalpur", "Ujjain",
-                "Sagar", "Rewa", "Satna", "Betul", "Chhindwara",
-            ])
-            service_type = st.selectbox("Service Type", [
-                "New Connection", "Repair", "Billing", "Certificate", "Permit",
-                "Inspection", "Grievance", "Other",
-            ])
-            comp_date = st.date_input("Date", value=date.today())
-        with c3:
-            status = st.selectbox("Status", ["Pending", "Resolved", "Reopened", "Closed"], index=0)
-            resolution_date = st.text_input("Resolution Date (YYYY-MM-DD, optional)")
-            resolution_quality = st.selectbox("Resolution Quality", ["", "Good", "Average", "Poor"])
-        submitted = st.form_submit_button("Submit Complaint")
-        if submitted:
-            if not title or not description:
-                st.error("Title and Description are required.")
-            else:
-                import uuid
-                rec = {
-                    "complaint_id": f"MP-{comp_date.year}-{uuid.uuid4().hex[:6].upper()}",
-                    "title": title,
-                    "description": description,
-                    "language": language,
-                    "department": department,
-                    "category": category,
-                    "district": district,
-                    "service_type": service_type,
-                    "date": comp_date.isoformat(),
-                    "status": status,
-                    "resolution_date": resolution_date,
-                    "resolution_quality": resolution_quality,
-                }
-                insert_complaint(rec)
-                new_df = load_complaints()
-                st.success(f"Complaint {rec['complaint_id']} registered successfully.")
+            if st.button("Cancel"):
+                st.session_state.pending_complaint = None
                 st.rerun()
+    else:
+        # Normal registration form
+        with st.form("reg_form", clear_on_submit=True):
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                title = st.text_input("Complaint Title *")
+                language = st.selectbox("Language", ["English", "Hindi"])
+                department = st.selectbox("Department", [
+                    "Water Supply", "Electricity", "Public Works", "Health", "Education",
+                    "Municipal Corporation", "Revenue", "Police", "Agriculture", "Women & Child Development",
+                ])
+                category = st.selectbox("Category", [
+                    "Water", "Electricity", "Roads", "Sanitation", "Street Light",
+                    "Health", "School", "Land Record", "Law & Order", "Ration",
+                ])
+            with c2:
+                description = st.text_area("Complaint Description *", height=110)
+                district = st.selectbox("District", [
+                    "Bhopal", "Indore", "Gwalior", "Jabalpur", "Ujjain",
+                    "Sagar", "Rewa", "Satna", "Betul", "Chhindwara",
+                ])
+                service_type = st.selectbox("Service Type", [
+                    "New Connection", "Repair", "Billing", "Certificate", "Permit",
+                    "Inspection", "Grievance", "Other",
+                ])
+                comp_date = st.date_input("Date", value=date.today())
+            with c3:
+                status = st.selectbox("Status", ["Pending", "Resolved", "Reopened", "Closed"], index=0)
+                resolution_date = st.text_input("Resolution Date (YYYY-MM-DD, optional)")
+                resolution_quality = st.selectbox("Resolution Quality", ["", "Good", "Average", "Poor"])
+            submitted = st.form_submit_button("Submit Complaint")
+            if submitted:
+                if not title or not description:
+                    st.error("Title and Description are required.")
+                else:
+                    import uuid
+                    rec = {
+                        "complaint_id": f"MP-{comp_date.year}-{uuid.uuid4().hex[:6].upper()}",
+                        "title": title,
+                        "description": description,
+                        "language": language,
+                        "department": department,
+                        "category": category,
+                        "district": district,
+                        "service_type": service_type,
+                        "date": comp_date.isoformat(),
+                        "status": status,
+                        "resolution_date": resolution_date,
+                        "resolution_quality": resolution_quality,
+                    }
+                    # Run duplicate detection before saving
+                    query_text = f"{title} {description}"
+                    # Reload complaints from DB to include any newly saved records
+                    df = load_complaints()
+                    try:
+                        sim_df = find_similar(query_text, df, threshold=dup_threshold, top_n=5)
+                    except Exception as e:
+                        st.error(f"Duplicate check failed: {e}")
+                        sim_df = pd.DataFrame()
+
+                    if not sim_df.empty:
+                        # Store pending complaint and show review warning
+                        st.session_state.pending_complaint = {
+                            "record": rec,
+                            "similar_matches": sim_df,
+                        }
+                        st.rerun()
+                    else:
+                        # No similar complaints — save directly
+                        try:
+                            insert_complaint(rec)
+                            st.success(f"Complaint {rec['complaint_id']} registered successfully.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Failed to save complaint: {e}")
 # ---------- Complaint Explorer ----------
 elif choice == "Complaint Explorer":
     st.subheader("Complaint Explorer")
@@ -339,6 +410,14 @@ elif choice == "Prevention Recommendations":
 # ---------- Intervention Tracker ----------
 elif choice == "Intervention Tracker":
     st.subheader("Intervention Tracker")
+    try:
+        interventions_df = load_interventions()
+    except Exception as e:
+        st.error(f"Unable to load interventions: {e}")
+        interventions_df = pd.DataFrame(
+            columns=["id", "cluster", "action", "officer", "date", "status", "target"]
+        )
+
     with st.form("int_form"):
         c1, c2 = st.columns(2)
         with c1:
@@ -351,15 +430,25 @@ elif choice == "Intervention Tracker":
             int_target = st.number_input("Target Repeat Reduction (%)", min_value=0, max_value=100, value=30)
         submitted = st.form_submit_button("Add Intervention")
         if submitted:
-            st.session_state.interventions.append({
-                "cluster": int_cluster, "action": int_action, "officer": int_officer,
-                "date": int_date.isoformat(), "status": int_status, "target": int_target,
-            })
-            st.success("Intervention recorded.")
+            try:
+                insert_intervention(
+                    {
+                        "cluster": int_cluster,
+                        "action": int_action,
+                        "officer": int_officer,
+                        "date": int_date.isoformat(),
+                        "status": int_status,
+                        "target": int_target,
+                    }
+                )
+                st.success("Intervention recorded.")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Failed to save intervention: {e}")
+
     st.subheader("Logged Interventions")
-    if st.session_state.interventions:
-        idf = pd.DataFrame(st.session_state.interventions)
-        st.dataframe(idf, use_container_width=True, hide_index=True)
+    if not interventions_df.empty:
+        st.dataframe(interventions_df, use_container_width=True, hide_index=True)
     else:
         st.info("No interventions logged yet.")
 
